@@ -244,6 +244,39 @@ class TestGeometryAndFunnel(unittest.TestCase):
             next_state = solver.states[c_idx + 1]
             self.assertEqual(next_state.apex, c_state.crossing_point)
 
+    def test_ssfa_widening_dotted_and_single_edge_funnel(self):
+        """Verifies SSFA keeps only a single left/right edge and marks widening along polygon edges."""
+        poly = [
+            (0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (7.0, 10.0),
+            (7.0, 3.0), (3.0, 3.0), (3.0, 10.0), (0.0, 10.0)
+        ]
+        ccw_poly, triangles, _ = triangulate_ear_clipping(poly)
+        s, t = (1.5, 8.0), (8.5, 8.0)
+        s_tri = find_triangle_containing_point(s, ccw_poly, triangles)
+        t_tri = find_triangle_containing_point(t, ccw_poly, triangles)
+        corridor = find_triangle_corridor(triangles, s_tri, t_tri)
+        portals = extract_portals(ccw_poly, triangles, corridor, s, t)
+        solver = FunnelAlgorithm(portals, ccw_poly=ccw_poly)
+
+        for st in solver.states:
+            # SSFA funnel always has at most 1 line segment per side
+            self.assertLessEqual(len(st.left_chain), 2)
+            self.assertLessEqual(len(st.right_chain), 2)
+
+        # U-shaped corridor must trigger at least one widening dotted marking along polygon edges
+        widen_states = [
+            st for st in solver.states
+            if (len(st.dotted_left_path) >= 2 or len(st.dotted_right_path) >= 2) and not st.is_crossing_step
+        ]
+        self.assertGreaterEqual(len(widen_states), 1)
+        for ws in widen_states:
+            if len(ws.dotted_left_path) >= 2:
+                self.assertEqual(ws.dotted_left_path[0], ws.portal_left)
+                self.assertEqual(ws.dotted_left_path[-1], ws.dotted_left)
+            if len(ws.dotted_right_path) >= 2:
+                self.assertEqual(ws.dotted_right_path[0], ws.portal_right)
+                self.assertEqual(ws.dotted_right_path[-1], ws.dotted_right)
+
     def test_export_utils_and_grid_plot(self):
         import pygame
         import tempfile
@@ -267,13 +300,14 @@ class TestGeometryAndFunnel(unittest.TestCase):
             self.assertGreater(os.path.getsize(grid_path), 1000)
 
     def test_direct_recording_app_workflow(self):
-        """Tests the interactive direct recording, step popping, and column prompt modal flow."""
+        """Tests the full SSFA interactive progression, direct recording, step popping, and export modal."""
         import pygame
         import tempfile
         os.environ["SDL_VIDEODRIVER"] = "dummy"
         from main import (
             FunnelInteractiveApp, STATE_DRAW_POLYGON, STATE_SELECT_START,
-            STATE_SELECT_TARGET, STATE_SHOW_DUAL_TREE, STATE_STEPPING,
+            STATE_SELECT_TARGET, STATE_SHOW_POLYGON, STATE_SHOW_TRIANGULATION,
+            STATE_SHOW_DUAL_TREE, STATE_SHOW_PORTALS, STATE_STEPPING,
             STATE_FINISHED, STATE_PROMPT_COLUMNS
         )
 
@@ -291,43 +325,60 @@ class TestGeometryAndFunnel(unittest.TestCase):
             app.handle_mouse_click((200, 500), 3)  # Right-click to close
             self.assertEqual(app.state, STATE_SELECT_START)
 
-            # 2. Select S and T points
+            # 2. Select S and T -> first only show polygon and the two points
             app.handle_mouse_click((250, 250), 1)  # S
             self.assertEqual(app.state, STATE_SELECT_TARGET)
             app.handle_mouse_click((750, 450), 1)  # T
-            self.assertEqual(app.state, STATE_SHOW_DUAL_TREE)
-
-            # Step 0 (Dual Tree) recorded directly
+            self.assertEqual(app.state, STATE_SHOW_POLYGON)
             self.assertEqual(len(app.recorder.recorded_steps), 1)
 
-            # 3. Advance to Funnel stepping (Step 1 recorded)
+            # 3. ENTER -> Triangulation
             app.handle_keydown(pygame.K_RETURN)
-            self.assertEqual(app.state, STATE_STEPPING)
+            self.assertEqual(app.state, STATE_SHOW_TRIANGULATION)
             self.assertEqual(len(app.recorder.recorded_steps), 2)
 
-            # 4. Step backward: verify last step popped
+            # 4. ENTER -> Dual Tree
+            app.handle_keydown(pygame.K_RETURN)
+            self.assertEqual(app.state, STATE_SHOW_DUAL_TREE)
+            self.assertEqual(len(app.recorder.recorded_steps), 3)
+
+            # 5. ENTER -> Portals
+            app.handle_keydown(pygame.K_RETURN)
+            self.assertEqual(app.state, STATE_SHOW_PORTALS)
+            self.assertEqual(len(app.recorder.recorded_steps), 4)
+
+            # 6. ENTER -> Apex and initial two lines (Funnel Stepping Step 0)
+            app.handle_keydown(pygame.K_RETURN)
+            self.assertEqual(app.state, STATE_STEPPING)
+            self.assertEqual(len(app.recorder.recorded_steps), 5)
+
+            # 7. Step backward across boundaries: verify last step popped
+            app.handle_keydown(pygame.K_BACKSPACE)
+            self.assertEqual(app.state, STATE_SHOW_PORTALS)
+            self.assertEqual(len(app.recorder.recorded_steps), 4)
+
             app.handle_keydown(pygame.K_BACKSPACE)
             self.assertEqual(app.state, STATE_SHOW_DUAL_TREE)
-            self.assertEqual(len(app.recorder.recorded_steps), 1)
+            self.assertEqual(len(app.recorder.recorded_steps), 3)
 
-            # Advance back to stepping
+            # Advance back forward to stepping
+            app.handle_keydown(pygame.K_RETURN)
+            self.assertEqual(app.state, STATE_SHOW_PORTALS)
             app.handle_keydown(pygame.K_RETURN)
             self.assertEqual(app.state, STATE_STEPPING)
-            self.assertEqual(len(app.recorder.recorded_steps), 2)
+            self.assertEqual(len(app.recorder.recorded_steps), 5)
 
-            # 5. Step until finished
+            # 8. Step until finished
             while app.funnel_solver and not app.funnel_solver.is_finished:
                 app.handle_keydown(pygame.K_RETURN)
 
             # Verify prompt for columns opened automatically upon completion
             self.assertEqual(app.state, STATE_PROMPT_COLUMNS)
-            self.assertGreaterEqual(len(app.recorder.recorded_steps), 2)
+            self.assertGreaterEqual(len(app.recorder.recorded_steps), 6)
 
-            # 6. Select 3 columns
+            # 9. Select 3 columns & export
             app.handle_keydown(pygame.K_3)
             self.assertEqual(app.columns_input_str, "3")
-
-            # 7. Confirm export
             app.handle_keydown(pygame.K_RETURN)
             self.assertEqual(app.state, STATE_FINISHED)
 
@@ -336,21 +387,19 @@ class TestGeometryAndFunnel(unittest.TestCase):
             self.assertTrue(os.path.exists(grid_file))
             self.assertGreater(os.path.getsize(grid_file), 1000)
 
-            # 8. Re-open export prompt using 'E'
+            # 10. Re-open export prompt using 'E'
             app.handle_keydown(pygame.K_e)
             self.assertEqual(app.state, STATE_PROMPT_COLUMNS)
 
-            # Test Arrow Keys (+/-)
             app.handle_keydown(pygame.K_UP)
             self.assertEqual(app.columns_input_str, "4")
             app.handle_keydown(pygame.K_DOWN)
             self.assertEqual(app.columns_input_str, "3")
 
-            # Test Cancel via ESC
             app.handle_keydown(pygame.K_ESCAPE)
             self.assertEqual(app.state, STATE_FINISHED)
 
-            # 9. Re-open via 'P' and test mouse click on Pill 5 and Export button
+            # 11. Re-open via 'P' and test mouse click on Pill 5 and Export button
             app.handle_keydown(pygame.K_p)
             self.assertEqual(app.state, STATE_PROMPT_COLUMNS)
 
@@ -367,7 +416,6 @@ class TestGeometryAndFunnel(unittest.TestCase):
             app.handle_mouse_click((p5_x, p5_y), 1)
             self.assertEqual(app.columns_input_str, "5")
 
-            # Click export button
             btn_y = modal_rect_y + int(165 * s) + int(10 * s)
             btn_exp_w = int(210 * s)
             btn_exp_x = cx - btn_exp_w - int(10 * s) + btn_exp_w // 2

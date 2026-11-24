@@ -19,7 +19,7 @@ from typing import List, Tuple, Optional
 from geometry import (
     Point, is_simple_polygon, is_point_in_polygon,
     triangulate_ear_clipping, find_triangle_containing_point,
-    find_triangle_corridor, extract_portals, dist,
+    find_triangle_corridor, extract_portals, dist, dist_sq, EPSILON,
     segments_intersect, get_dual_tree, get_dual_corridor_path
 )
 from funnel import FunnelAlgorithm, FunnelState
@@ -29,7 +29,7 @@ from export_utils import StepRecorder, save_canvas_screenshot, generate_grid_plo
 os.environ["SDL_HINT_VIDEO_HIGHDPI_DISABLED"] = "0"
 os.environ["SDL_HINT_RENDER_SCALE_QUALITY"] = "0"
 
-# --- Color Palette (Crisp High-Contrast White Theme) ---
+# --- Color Palette (Digesting Duck Inspired High-Contrast White Theme) ---
 COLOR_BG = (255, 255, 255)              # Pure white canvas
 COLOR_PANEL_BG = (248, 249, 251)        # Clean off-white panel bar
 COLOR_PANEL_BORDER = (222, 226, 230)    # Soft gray separator line
@@ -38,39 +38,41 @@ COLOR_TEXT_SECONDARY = (100, 108, 118)  # Muted secondary text
 COLOR_TEXT_ACCENT = (13, 110, 253)      # Royal blue highlight
 COLOR_TEXT_WARN = (220, 53, 69)         # Error red
 
-COLOR_POLY_EDGE = (30, 64, 175)         # Deep rich blue polygon outline
-COLOR_POLY_FILL = (239, 246, 255, 140)  # Very soft light blue interior
-COLOR_VERTEX = (37, 99, 235)            # Blue vertex dots
+COLOR_POLY_EDGE = (71, 85, 105)         # Neutral slate gray polygon outline
+COLOR_POLY_FILL = (244, 246, 249)       # Crisp ultra-light slate interior
+COLOR_VERTEX = (100, 116, 139)          # Subtle slate vertex dots
 COLOR_RUBBER_BAND = (96, 165, 250)      # Sky blue dynamic mouse line
 
-COLOR_TRI_DIAG = (195, 205, 218)        # Clean subtle gray diagonals
-COLOR_CORRIDOR_FILL = (254, 243, 199, 140) # Soft translucent amber triangle strip
-COLOR_PORTAL = (156, 163, 175)          # Neutral gray inactive portals
-COLOR_ACTIVE_PORTAL = (217, 119, 6)     # Warm amber active portal
+COLOR_TRI_DIAG = (17, 24, 39)           # Black dotted lines for all chords
+COLOR_CORRIDOR_FILL = (229, 235, 243)   # Subtle cool-gray corridor triangles
+COLOR_PORTAL_HIGHLIGHT = (254, 240, 138) # Soft bright yellow highlight for inactive portals
+COLOR_ACTIVE_PORTAL = (250, 204, 21)    # Vivid yellow highlight for portals / active portal
 
-# Dual Tree Colors
-COLOR_DUAL_NODE = (14, 165, 233)        # Cyan/sky blue centroid nodes
-COLOR_DUAL_EDGE = (156, 163, 175)       # Dashed gray dual tree edges
-COLOR_DUAL_PATH = (217, 119, 6)         # Amber corridor path in dual tree
+# Dual Tree Colors (Green: solid green for corridor path, dotted green for rest)
+COLOR_DUAL_NODE = (34, 197, 94)         # Medium green centroid nodes
+COLOR_DUAL_EDGE = (74, 222, 128)        # Soft green dotted dual tree edges
+COLOR_DUAL_PATH = (21, 128, 61)         # Rich dark green solid corridor path in dual tree
 
-# Funnel Colors (Thick Funnel Lines, Thin Path Line)
-COLOR_START = (22, 163, 74)             # Crisp green for S
-COLOR_TARGET = (220, 38, 38)            # Crisp red for T
-COLOR_APEX = (234, 88, 12)              # Warm vibrant orange for apex
-COLOR_LEFT_CHAIN = (2, 132, 199)        # Bold sky blue for left chain (thick)
-COLOR_RIGHT_CHAIN = (22, 163, 74)       # Bold emerald green for right chain (thick)
-COLOR_PATH = (220, 38, 38)              # Crisp thin crimson red for shortest path (thin)
-
-# Crossing Visualization Colors (Clean & Tasteful)
-COLOR_CROSSING_LINE = (225, 29, 72)     # Dashed line showing sightline crossing boundary
-COLOR_CROSSED_SEG = (190, 24, 93)       # Highlighted boundary segment that is crossed
-COLOR_CROSSING_POINT = (225, 29, 72)    # Clean dot marker at the crossed corner
+# Funnel Colors (Blue Left, Red Right, Yellow Apex, Black running path -> Red final path)
+COLOR_START = (107, 114, 128)           # Grey for S during algorithm
+COLOR_TARGET = (107, 114, 128)          # Grey for T during algorithm
+COLOR_ENDPOINT_FINAL = (220, 38, 38)    # Red for S and T in the final frame
+COLOR_APEX = (250, 204, 21)             # Vivid yellow for apex
+COLOR_APEX_BORDER = (30, 41, 59)        # Dark outline around yellow apex for crisp contrast
+COLOR_LEFT_FUNNEL = (37, 99, 235)       # Bold royal blue for left funnel edge
+COLOR_RIGHT_FUNNEL = (220, 38, 38)      # Bold crimson red for right funnel edge
+COLOR_PATH = (17, 24, 39)               # Black shortest path while running
+COLOR_PATH_FINAL = (220, 38, 38)        # Red shortest path in the final frame
+COLOR_CROSSING_POINT = (250, 204, 21)   # Yellow highlight marker at crossed corner
 
 # Application States
 STATE_DRAW_POLYGON = "DRAW_POLYGON"
 STATE_SELECT_START = "SELECT_START"
 STATE_SELECT_TARGET = "SELECT_TARGET"
+STATE_SHOW_POLYGON = "SHOW_POLYGON"
+STATE_SHOW_TRIANGULATION = "SHOW_TRIANGULATION"
 STATE_SHOW_DUAL_TREE = "SHOW_DUAL_TREE"
+STATE_SHOW_PORTALS = "SHOW_PORTALS"
 STATE_STEPPING = "STEPPING"
 STATE_FINISHED = "FINISHED"
 STATE_PROMPT_COLUMNS = "PROMPT_COLUMNS"
@@ -274,7 +276,7 @@ class FunnelInteractiveApp:
 
         if self.funnel_solver and self.portals:
             saved_step = self.funnel_solver.current_step_index
-            self.funnel_solver = FunnelAlgorithm(self.portals)
+            self.funnel_solver = FunnelAlgorithm(self.portals, ccw_poly=self.ccw_poly)
             for _ in range(saved_step):
                 if not self.funnel_solver.is_finished:
                     self.funnel_solver.step_forward()
@@ -327,7 +329,7 @@ class FunnelInteractiveApp:
             self.recorder.reset_session()
 
     def _close_polygon_and_triangulate(self):
-        """Validates polygon, runs ear clipping triangulation, and transitions to point selection."""
+        """Validates polygon, triangulates internally, and transitions to point selection."""
         if len(self.vertices) < 3:
             self.set_warning("A polygon must have at least 3 vertices!")
             return
@@ -339,7 +341,7 @@ class FunnelInteractiveApp:
 
         self.ccw_poly, self.triangles, self.diagonals = triangulate_ear_clipping(self.vertices)
         self.state = STATE_SELECT_START
-        self.status_message = "Polygon triangulated. Click inside polygon to place Start point (S)."
+        self.status_message = "Polygon closed. Click inside polygon to place Start point (S)."
         self.warning_message = None
 
     def set_warning(self, msg: str):
@@ -453,25 +455,34 @@ class FunnelInteractiveApp:
                 )
 
                 # 3. Initialize Funnel Algorithm solver
-                self.funnel_solver = FunnelAlgorithm(self.portals)
+                self.funnel_solver = FunnelAlgorithm(self.portals, ccw_poly=self.ccw_poly)
 
-                # 4. First show the dual tree
-                self.state = STATE_SHOW_DUAL_TREE
+                # 4. First only show the polygon and the two points (S and T)
+                self.state = STATE_SHOW_POLYGON
                 self.status_message = (
-                    f"Dual Tree displayed ({len(self.centroids)} nodes, {len(self.corridor)} triangles in corridor). "
-                    f"Press ENTER to view the Funnel Algorithm."
+                    "Polygon with Start (S) and Target (T). "
+                    "Press ENTER to show Triangulation."
                 )
 
-                if self.record_mode:
+                if self.record_mode and self.recorder:
                     self.recorder.reset_session()
-                    self.screen.fill(COLOR_BG)
-                    self.draw_polygon_and_triangulation()
-                    self.draw_dual_tree()
-                    self.draw_start_and_target()
-                    self.recorder.capture_step(
-                        self.screen, self.header_height, self.footer_height,
-                        "00_dual_tree", "Step 0: Dual Tree & Corridor Path"
-                    )
+                    self._capture_current_frame("00_polygon", "Step 0: Polygon & Points")
+
+    def _capture_current_frame(self, step_tag: str, caption: str):
+        """Renders canvas without HUD and records a step screenshot."""
+        if not (self.record_mode and self.recorder):
+            return
+        self.screen.fill(COLOR_BG)
+        self.draw_polygon_and_triangulation()
+        self.draw_dual_tree()
+        self.draw_portals()
+        self.draw_funnel_state()
+        self.draw_start_and_target()
+        self.draw_apex()
+        self.recorder.capture_step(
+            self.screen, self.header_height, self.footer_height,
+            step_tag, caption
+        )
 
     def open_export_prompt(self):
         """Opens interactive modal to specify number of columns for grid plot."""
@@ -581,7 +592,7 @@ class FunnelInteractiveApp:
             if self.state == STATE_DRAW_POLYGON and self.vertices:
                 self.vertices.pop()
                 self.status_message = f"Removed last vertex. {len(self.vertices)} vertices remaining."
-            elif self.state == STATE_SHOW_DUAL_TREE:
+            elif self.state == STATE_SHOW_POLYGON:
                 self.target_point = None
                 self.target_tri = None
                 self.corridor.clear()
@@ -594,12 +605,27 @@ class FunnelInteractiveApp:
                     self.recorder.pop_last_step()
                 self.state = STATE_SELECT_TARGET
                 self.status_message = "Start point S selected. Click inside polygon to place Target (T)."
+            elif self.state == STATE_SHOW_TRIANGULATION:
+                if self.record_mode and self.recorder:
+                    self.recorder.pop_last_step()
+                self.state = STATE_SHOW_POLYGON
+                self.status_message = "Polygon with Start (S) and Target (T). Press ENTER to show Triangulation."
+            elif self.state == STATE_SHOW_DUAL_TREE:
+                if self.record_mode and self.recorder:
+                    self.recorder.pop_last_step()
+                self.state = STATE_SHOW_TRIANGULATION
+                self.status_message = "Triangulation displayed. Press ENTER to show Dual Tree."
+            elif self.state == STATE_SHOW_PORTALS:
+                if self.record_mode and self.recorder:
+                    self.recorder.pop_last_step()
+                self.state = STATE_SHOW_DUAL_TREE
+                self.status_message = "Dual Tree displayed. Press ENTER to highlight Portals."
             elif self.state in (STATE_STEPPING, STATE_FINISHED) and self.funnel_solver:
                 if self.funnel_solver.current_step_index == 0:
                     if self.record_mode and self.recorder:
                         self.recorder.pop_last_step()
-                    self.state = STATE_SHOW_DUAL_TREE
-                    self.status_message = "Dual Tree displayed. Press ENTER to show the Funnel Algorithm."
+                    self.state = STATE_SHOW_PORTALS
+                    self.status_message = "Portals highlighted. Press ENTER to highlight Apex and Funnel."
                 else:
                     self.funnel_solver.step_backward()
                     if self.record_mode and self.recorder:
@@ -609,23 +635,39 @@ class FunnelInteractiveApp:
                     self.status_message = f"[Step {curr.step_number}/{curr.total_steps - 1}] {curr.description}"
 
         elif key in (pygame.K_RETURN, pygame.K_SPACE):
-            if self.state == STATE_SHOW_DUAL_TREE and self.funnel_solver:
+            if self.state == STATE_SHOW_POLYGON:
+                self.state = STATE_SHOW_TRIANGULATION
+                self.status_message = (
+                    f"Polygon triangulated ({len(self.triangles)} triangles). "
+                    f"Press ENTER to show Dual Tree."
+                )
+                self._capture_current_frame("01_triangulation", "Step 1: Triangulation")
+
+            elif self.state == STATE_SHOW_TRIANGULATION:
+                self.state = STATE_SHOW_DUAL_TREE
+                self.status_message = (
+                    f"Dual Tree displayed ({len(self.centroids)} nodes, {len(self.corridor)} in corridor). "
+                    f"Press ENTER to highlight Portals."
+                )
+                self._capture_current_frame("02_dual_tree", "Step 2: Dual Tree")
+
+            elif self.state == STATE_SHOW_DUAL_TREE:
+                self.state = STATE_SHOW_PORTALS
+                self.status_message = (
+                    "Corridor Portals highlighted. "
+                    "Press ENTER to highlight Apex and Funnel lines."
+                )
+                self._capture_current_frame("03_portals", "Step 3: Highlighted Portals")
+
+            elif self.state == STATE_SHOW_PORTALS and self.funnel_solver:
                 self.state = STATE_STEPPING
+                self.funnel_solver.reset_to_start()
                 curr = self.funnel_solver.current_state
                 self.status_message = (
                     f"[Step 0/{curr.total_steps - 1}] {curr.description} "
                     f"(Press ENTER to continue)"
                 )
-                if self.record_mode and self.recorder:
-                    self.screen.fill(COLOR_BG)
-                    self.draw_polygon_and_triangulation()
-                    self.draw_dual_tree()
-                    self.draw_funnel_state()
-                    self.draw_start_and_target()
-                    self.recorder.capture_step(
-                        self.screen, self.header_height, self.footer_height,
-                        "01_funnel_init", "Step 1: Funnel Initialized at S"
-                    )
+                self._capture_current_frame("04_funnel_init", "Step 4: Apex & Initial Funnel")
 
             elif self.state == STATE_STEPPING and self.funnel_solver:
                 if not self.funnel_solver.is_finished:
@@ -642,28 +684,27 @@ class FunnelInteractiveApp:
                         )
 
                     if self.record_mode and self.recorder:
-                        self.screen.fill(COLOR_BG)
-                        self.draw_polygon_and_triangulation()
-                        self.draw_dual_tree()
-                        self.draw_funnel_state()
-                        self.draw_start_and_target()
-                        step_num = new_st.step_number + 1
+                        cap_num = len(self.recorder.recorded_steps)
                         if self.funnel_solver.is_finished:
-                            self.recorder.capture_step(
-                                self.screen, self.header_height, self.footer_height,
-                                f"{step_num:02d}_complete", f"Step {step_num}: Path Complete"
+                            self._capture_current_frame(
+                                f"{cap_num:02d}_complete", f"Step {cap_num}: Shortest Path"
                             )
-                            # Automatically prompt for columns upon completing all steps
                             self.open_export_prompt()
                         elif new_st.is_crossing_step:
-                            self.recorder.capture_step(
-                                self.screen, self.header_height, self.footer_height,
-                                f"{step_num:02d}_crossing", f"Step {step_num}: Sightline Crosses Boundary"
+                            self._capture_current_frame(
+                                f"{cap_num:02d}_crossing", f"Step {cap_num}: Funnel Crosses"
+                            )
+                        elif new_st.is_apex_move:
+                            self._capture_current_frame(
+                                f"{cap_num:02d}_apex_move", f"Step {cap_num}: Apex Moved"
+                            )
+                        elif new_st.dotted_left or new_st.dotted_right:
+                            self._capture_current_frame(
+                                f"{cap_num:02d}_widens", f"Step {cap_num}: Portal {new_st.portal_idx} (Widens)"
                             )
                         else:
-                            self.recorder.capture_step(
-                                self.screen, self.header_height, self.footer_height,
-                                f"{step_num:02d}_step", f"Step {step_num}: Portal {new_st.portal_idx} Updated"
+                            self._capture_current_frame(
+                                f"{cap_num:02d}_step", f"Step {cap_num}: Portal {new_st.portal_idx}"
                             )
                 else:
                     self.state = STATE_FINISHED
@@ -677,15 +718,14 @@ class FunnelInteractiveApp:
     # --- RENDER METHODS ---
 
     def draw_polygon_and_triangulation(self):
-        # Draw translucent polygon fill with smooth anti-aliased edges
+        # 1. Draw crisp polygon fill and corridor fill directly onto white canvas
         if len(self.ccw_poly) >= 3 and self.state != STATE_DRAW_POLYGON:
-            poly_surf = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
             int_pts = [(int(round(p[0])), int(round(p[1]))) for p in self.ccw_poly]
-            pygame.gfxdraw.filled_polygon(poly_surf, int_pts, COLOR_POLY_FILL)
-            pygame.gfxdraw.aapolygon(poly_surf, int_pts, COLOR_POLY_FILL)
+            pygame.gfxdraw.filled_polygon(self.screen, int_pts, COLOR_POLY_FILL)
+            pygame.gfxdraw.aapolygon(self.screen, int_pts, COLOR_POLY_FILL)
 
-            # Highlight corridor triangles if available
-            if self.corridor and self.triangles:
+            # Highlight corridor triangles only when showing portals or stepping funnel
+            if self.state in (STATE_SHOW_PORTALS, STATE_STEPPING) and self.corridor and self.triangles:
                 for tri_idx in self.corridor:
                     tri = self.triangles[tri_idx]
                     t_pts = [
@@ -693,20 +733,37 @@ class FunnelInteractiveApp:
                         (int(round(self.ccw_poly[tri[1]][0])), int(round(self.ccw_poly[tri[1]][1]))),
                         (int(round(self.ccw_poly[tri[2]][0])), int(round(self.ccw_poly[tri[2]][1]))),
                     ]
-                    pygame.gfxdraw.filled_polygon(poly_surf, t_pts, COLOR_CORRIDOR_FILL)
-                    pygame.gfxdraw.aapolygon(poly_surf, t_pts, COLOR_CORRIDOR_FILL)
+                    pygame.gfxdraw.filled_polygon(self.screen, t_pts, COLOR_CORRIDOR_FILL)
+                    pygame.gfxdraw.aapolygon(self.screen, t_pts, COLOR_CORRIDOR_FILL)
 
-            self.screen.blit(poly_surf, (0, 0))
+        # 2. Highlight Portals with yellow UNDER the black dotted chords
+        if self.portals and self.state in (STATE_SHOW_PORTALS, STATE_STEPPING):
+            active_idx = (
+                self.funnel_solver.current_state.portal_idx
+                if (self.funnel_solver and self.state == STATE_STEPPING)
+                else -1
+            )
+            for i, (l_pt, r_pt) in enumerate(self.portals):
+                if dist_sq(l_pt, r_pt) <= EPSILON:
+                    continue
+                is_active = (self.state == STATE_SHOW_PORTALS) or (i == active_idx)
+                color = COLOR_ACTIVE_PORTAL if is_active else COLOR_PORTAL_HIGHLIGHT
+                width = (6.5 if is_active else 4.5) * self.scale
+                draw_aa_line(self.screen, color, l_pt, r_pt, width=width)
 
-        # Draw triangulation diagonals
-        if self.diagonals and self.state != STATE_DRAW_POLYGON:
+        # 3. Draw ALL chords as black dotted lines (over yellow portal highlights)
+        if (
+            self.diagonals
+            and self.state in (STATE_SHOW_TRIANGULATION, STATE_SHOW_DUAL_TREE, STATE_SHOW_PORTALS, STATE_STEPPING)
+        ):
+            diag_w = 1.5 * self.scale if self.state == STATE_SHOW_TRIANGULATION else 1.3 * self.scale
             for d in self.diagonals:
                 draw_dashed_aa_line(
                     self.screen, COLOR_TRI_DIAG, d[0], d[1],
-                    width=1.0, dash_length=6.0 * self.scale, space_length=4.0 * self.scale
+                    width=diag_w, dash_length=2.5 * self.scale, space_length=4.5 * self.scale
                 )
 
-        # Draw polygon boundary edges
+        # 4. Draw polygon boundary edges
         active_poly = self.ccw_poly if len(self.ccw_poly) >= 3 else self.vertices
         n = len(active_poly)
         if n >= 2:
@@ -724,122 +781,129 @@ class FunnelInteractiveApp:
                 width=1.5, dash_length=5.0 * self.scale, space_length=3.0 * self.scale
             )
 
-        # Draw vertices
-        v_radius = 5.0 * self.scale
+        # 5. Draw vertices
+        v_radius = 4.5 * self.scale
         for pt in active_poly:
-            draw_aa_circle(self.screen, COLOR_BG, pt, v_radius + 1.0)
             draw_aa_circle(self.screen, COLOR_VERTEX, pt, v_radius)
 
     def draw_dual_tree(self):
-        """Draws the dual tree of the triangulation and the corridor path."""
-        if not self.centroids or self.state not in (STATE_SHOW_DUAL_TREE, STATE_STEPPING):
+        """Draws the dual tree in green: solid green for the corridor path, dotted green for all other edges."""
+        if not self.centroids or self.state != STATE_SHOW_DUAL_TREE:
             return
 
-        is_focus_dual = (self.state == STATE_SHOW_DUAL_TREE)
+        # Identify edges belonging to the shortest path in the dual tree
+        path_edges = set()
+        for k in range(len(self.dual_path) - 1):
+            path_edges.add((self.dual_path[k], self.dual_path[k + 1]))
+            path_edges.add((self.dual_path[k + 1], self.dual_path[k]))
 
-        # 1. Draw all tree edges between adjacent triangle centroids
-        tree_edge_color = COLOR_DUAL_EDGE if is_focus_dual else (220, 224, 230)
+        # 1. Draw non-corridor dual tree edges as dotted green lines
         for c1, c2 in self.dual_edges:
-            if is_focus_dual:
+            if (c1, c2) not in path_edges:
                 draw_dashed_aa_line(
-                    self.screen, tree_edge_color, c1, c2,
-                    width=1.5, dash_length=6.0 * self.scale, space_length=4.0 * self.scale
+                    self.screen, COLOR_DUAL_EDGE, c1, c2,
+                    width=1.8 * self.scale, dash_length=2.5 * self.scale, space_length=4.5 * self.scale
                 )
-            else:
-                draw_aa_line(self.screen, tree_edge_color, c1, c2, width=1.0)
 
-        # 2. Draw all centroid nodes
-        if is_focus_dual:
-            c_radius = 5.0 * self.scale
-            for i, c in enumerate(self.centroids):
-                in_corridor = (i in self.corridor)
-                node_col = COLOR_DUAL_PATH if in_corridor else COLOR_DUAL_NODE
-                draw_aa_circle(self.screen, COLOR_BG, c, c_radius + 1.5)
-                draw_aa_circle(self.screen, node_col, c, c_radius)
+        # 2. Draw all centroid nodes (green)
+        c_radius = 5.0 * self.scale
+        for i, c in enumerate(self.centroids):
+            in_corridor = (i in self.corridor)
+            node_col = COLOR_DUAL_PATH if in_corridor else COLOR_DUAL_NODE
+            draw_aa_circle(self.screen, node_col, c, c_radius)
 
-        # 3. Highlight the unique Corridor Path in the Dual Tree (clean crisp line, no fuzzy glow)
-        if is_focus_dual and len(self.dual_path) >= 2:
-            draw_aa_polyline(self.screen, COLOR_DUAL_PATH, self.dual_path, width=2.5 * self.scale)
+        # 3. Draw the shortest path on the dual tree as a full solid green line
+        if len(self.dual_path) >= 2:
+            draw_aa_polyline(self.screen, COLOR_DUAL_PATH, self.dual_path, width=2.8 * self.scale)
             for p in self.dual_path:
                 draw_aa_circle(self.screen, COLOR_DUAL_PATH, p, 4.0 * self.scale)
 
+    def draw_portals(self):
+        """Portals are drawn inside draw_polygon_and_triangulation beneath chords."""
+        return
+
     def draw_funnel_state(self):
-        """Draws the active funnel, apex, chains, crossing lines, and shortest path."""
+        """Draws the SSFA funnel, widening dotted boundary edges, crossing rays, yellow apex, and shortest path."""
         if not self.funnel_solver or self.state not in (STATE_STEPPING, STATE_FINISHED):
             return
 
         curr: FunnelState = self.funnel_solver.current_state
 
-        # Draw all portals in corridor
-        for i, (l_pt, r_pt) in enumerate(self.portals):
-            if l_pt == r_pt:
-                continue
-            is_active = (i == curr.portal_idx)
-            color = COLOR_ACTIVE_PORTAL if is_active else COLOR_PORTAL
-            width = (2.5 if is_active else 1.2) * self.scale
-            draw_aa_line(self.screen, color, l_pt, r_pt, width=width)
+        # Last frame: ONLY show the polygon with the shortest path in RED
+        if self.state == STATE_FINISHED:
+            if len(curr.path_so_far) >= 2:
+                draw_aa_polyline(self.screen, COLOR_PATH_FINAL, curr.path_so_far, width=3.4 * self.scale)
+                for p in curr.path_so_far[1:-1]:
+                    draw_aa_circle(self.screen, COLOR_PATH_FINAL, p, 4.5 * self.scale)
+            return
 
-        # Draw Funnel Left Chain (thick lines: width 4.5 * scale)
-        chain_w = 4.5 * self.scale
-        if len(curr.left_chain) >= 2:
-            draw_aa_polyline(self.screen, COLOR_LEFT_CHAIN, curr.left_chain, width=chain_w)
-            for p in curr.left_chain[1:]:
-                draw_aa_circle(self.screen, COLOR_LEFT_CHAIN, p, 5.0 * self.scale)
-
-        # Draw Funnel Right Chain (thick lines: width 4.5 * scale)
-        if len(curr.right_chain) >= 2:
-            draw_aa_polyline(self.screen, COLOR_RIGHT_CHAIN, curr.right_chain, width=chain_w)
-            for p in curr.right_chain[1:]:
-                draw_aa_circle(self.screen, COLOR_RIGHT_CHAIN, p, 5.0 * self.scale)
-
-        # --- Crossing Visualization (Clean, non-exaggerated) ---
-        if curr.is_crossing_step and curr.crossing_line and curr.crossed_segment and curr.crossing_point:
-            # Candidate sightline is colored according to the chain it attempts to extend
-            cand_color = COLOR_LEFT_CHAIN if curr.crossing_side == "left" else COLOR_RIGHT_CHAIN
-
-            # Draw the candidate line from Apex to portal vertex in the candidate chain color
+        # 1. Widening & Crossing markers:
+        #    - Crossing case: dotted ray from apex crossing opposite funnel edge
+        #    - Widening case: only highlight the widened blue/red vertex (no dotted line)
+        if curr.is_crossing_step and curr.crossing_line:
+            cand_color = COLOR_LEFT_FUNNEL if curr.crossing_side == "left" else COLOR_RIGHT_FUNNEL
             draw_dashed_aa_line(
                 self.screen, cand_color,
                 curr.crossing_line[0], curr.crossing_line[1],
-                width=2.0 * self.scale,
-                dash_length=6.0 * self.scale,
-                space_length=4.0 * self.scale
+                width=2.4 * self.scale,
+                dash_length=3.5 * self.scale,
+                space_length=4.5 * self.scale
             )
             draw_aa_circle(self.screen, cand_color, curr.crossing_line[1], 4.5 * self.scale)
+        else:
+            if curr.dotted_left is not None:
+                draw_aa_circle(self.screen, COLOR_LEFT_FUNNEL, curr.dotted_left, 5.5 * self.scale)
 
-            # Clean neat marker at the corner where the line crosses
-            draw_aa_circle(self.screen, COLOR_BG, curr.crossing_point, 6.0 * self.scale)
-            draw_aa_circle(self.screen, COLOR_CROSSING_POINT, curr.crossing_point, 4.5 * self.scale)
+            if curr.dotted_right is not None:
+                draw_aa_circle(self.screen, COLOR_RIGHT_FUNNEL, curr.dotted_right, 5.5 * self.scale)
 
-        # Draw Shortest Path so far (thin, crisp line: width 2.0 * scale, no blurry glow)
+        # 2. Single Blue Left Funnel Line & Single Red Right Funnel Line
+        line_w = 3.8 * self.scale
+        if dist_sq(curr.apex, curr.portal_left) > EPSILON:
+            draw_aa_line(self.screen, COLOR_LEFT_FUNNEL, curr.apex, curr.portal_left, width=line_w)
+            draw_aa_circle(self.screen, COLOR_LEFT_FUNNEL, curr.portal_left, 5.0 * self.scale)
+
+        if dist_sq(curr.apex, curr.portal_right) > EPSILON:
+            draw_aa_line(self.screen, COLOR_RIGHT_FUNNEL, curr.apex, curr.portal_right, width=line_w)
+            draw_aa_circle(self.screen, COLOR_RIGHT_FUNNEL, curr.portal_right, 5.0 * self.scale)
+
+        # 3. Confirmed Shortest Path so far while running (BLACK)
         if len(curr.path_so_far) >= 2:
-            path_w = 2.0 * self.scale
-            draw_aa_polyline(self.screen, COLOR_PATH, curr.path_so_far, width=path_w)
+            draw_aa_polyline(self.screen, COLOR_PATH, curr.path_so_far, width=3.0 * self.scale)
             for p in curr.path_so_far:
-                draw_aa_circle(self.screen, COLOR_PATH, p, 3.5 * self.scale)
+                draw_aa_circle(self.screen, COLOR_PATH, p, 3.8 * self.scale)
 
-        # Draw Funnel Apex
-        apex_r = 7.0 * self.scale
-        draw_aa_circle(self.screen, COLOR_BG, curr.apex, apex_r + 2.0)
-        draw_aa_circle(self.screen, COLOR_APEX, curr.apex, apex_r)
-        apex_lbl = self.font_bold.render("Apex", True, COLOR_APEX)
-        self.screen.blit(apex_lbl, (int(curr.apex[0] + 10 * self.scale), int(curr.apex[1] - 8 * self.scale)))
+        # 4. Crossing corner highlight (yellow with dark outline, becomes Apex next)
+        if curr.is_crossing_step and curr.crossing_point:
+            draw_aa_circle(self.screen, COLOR_APEX_BORDER, curr.crossing_point, 7.5 * self.scale)
+            draw_aa_circle(self.screen, COLOR_CROSSING_POINT, curr.crossing_point, 5.5 * self.scale)
 
     def draw_start_and_target(self):
         marker_r = 9.0 * self.scale
+        is_final = (self.state == STATE_FINISHED)
+        s_col = COLOR_ENDPOINT_FINAL if is_final else COLOR_START
+        t_col = COLOR_ENDPOINT_FINAL if is_final else COLOR_TARGET
+
         if self.start_point:
             sp = (int(self.start_point[0]), int(self.start_point[1]))
-            draw_aa_circle(self.screen, COLOR_BG, self.start_point, marker_r + 2.0)
-            draw_aa_circle(self.screen, COLOR_START, self.start_point, marker_r)
+            draw_aa_circle(self.screen, s_col, self.start_point, marker_r)
             lbl = self.font_bold.render("S", True, (255, 255, 255))
             self.screen.blit(lbl, (sp[0] - lbl.get_width() // 2, sp[1] - lbl.get_height() // 2))
 
         if self.target_point:
             tp = (int(self.target_point[0]), int(self.target_point[1]))
-            draw_aa_circle(self.screen, COLOR_BG, self.target_point, marker_r + 2.0)
-            draw_aa_circle(self.screen, COLOR_TARGET, self.target_point, marker_r)
+            draw_aa_circle(self.screen, t_col, self.target_point, marker_r)
             lbl = self.font_bold.render("T", True, (255, 255, 255))
             self.screen.blit(lbl, (tp[0] - lbl.get_width() // 2, tp[1] - lbl.get_height() // 2))
+
+    def draw_apex(self):
+        """Draws the yellow Apex dot above Start/corners during funnel stepping (no text label in image)."""
+        if not self.funnel_solver or self.state != STATE_STEPPING:
+            return
+        curr: FunnelState = self.funnel_solver.current_state
+        apex_r = 7.0 * self.scale
+        draw_aa_circle(self.screen, COLOR_APEX_BORDER, curr.apex, apex_r + 1.8 * self.scale)
+        draw_aa_circle(self.screen, COLOR_APEX, curr.apex, apex_r)
 
     def draw_hud(self):
         # Top Header Bar
@@ -854,9 +918,12 @@ class FunnelInteractiveApp:
             STATE_DRAW_POLYGON: "1. DRAW POLYGON",
             STATE_SELECT_START: "2. PLACE START (S)",
             STATE_SELECT_TARGET: "2. PLACE TARGET (T)",
-            STATE_SHOW_DUAL_TREE: "3. DUAL TREE",
-            STATE_STEPPING: "4. FUNNEL STEPPING",
-            STATE_FINISHED: "5. COMPLETE",
+            STATE_SHOW_POLYGON: "3. POLYGON & POINTS",
+            STATE_SHOW_TRIANGULATION: "4. TRIANGULATION",
+            STATE_SHOW_DUAL_TREE: "5. DUAL TREE",
+            STATE_SHOW_PORTALS: "6. PORTALS",
+            STATE_STEPPING: "7. FUNNEL STEPPING",
+            STATE_FINISHED: "8. SHORTEST PATH",
         }.get(self.state, "")
         badge_color = COLOR_DUAL_PATH if self.state == STATE_SHOW_DUAL_TREE else COLOR_TEXT_ACCENT
         phase_surf = self.font_bold.render(phase_text, True, badge_color)
@@ -865,35 +932,60 @@ class FunnelInteractiveApp:
         # Live Recording Mode indicator
         if self.record_mode:
             rec_badge = self.font_bold.render("● REC", True, (220, 38, 38))
-            self.screen.blit(rec_badge, (int(210 * self.scale), int(38 * self.scale)))
+            self.screen.blit(rec_badge, (int(225 * self.scale), int(38 * self.scale)))
 
         # Legend on top right
         if self.state == STATE_SHOW_DUAL_TREE:
             legend_items = [
                 ("Dual Node", COLOR_DUAL_NODE),
-                ("Dual Tree Edge", COLOR_DUAL_EDGE),
-                ("Corridor Path (S→T)", COLOR_DUAL_PATH),
+                ("Tree Edge (Dotted)", COLOR_DUAL_EDGE),
+                ("Tree Path (Solid)", COLOR_DUAL_PATH),
             ]
-            lx = self.width - int(520 * self.scale)
+            lx = self.width - int(510 * self.scale)
             for name, col in legend_items:
                 draw_aa_circle(self.screen, col, (lx, int(32 * self.scale)), 5.0 * self.scale)
                 txt = self.font_small.render(name, True, COLOR_TEXT_SECONDARY)
                 self.screen.blit(txt, (lx + int(12 * self.scale), int(24 * self.scale)))
-                lx += int(160 * self.scale)
-        else:
+                lx += int(162 * self.scale)
+        elif self.state == STATE_SHOW_PORTALS:
+            legend_items = [
+                ("Chords (Dotted)", COLOR_TRI_DIAG),
+                ("Portal (Yellow)", COLOR_ACTIVE_PORTAL),
+            ]
+            lx = self.width - int(320 * self.scale)
+            for name, col in legend_items:
+                draw_aa_circle(self.screen, col, (lx, int(32 * self.scale)), 5.0 * self.scale)
+                txt = self.font_small.render(name, True, COLOR_TEXT_SECONDARY)
+                self.screen.blit(txt, (lx + int(12 * self.scale), int(24 * self.scale)))
+                lx += int(150 * self.scale)
+        elif self.state == STATE_STEPPING:
             legend_items = [
                 ("Apex", COLOR_APEX),
-                ("Left Chain", COLOR_LEFT_CHAIN),
-                ("Right Chain", COLOR_RIGHT_CHAIN),
-                ("Crossed Corner", COLOR_CROSSING_POINT),
+                ("Left Funnel", COLOR_LEFT_FUNNEL),
+                ("Right Funnel", COLOR_RIGHT_FUNNEL),
+                ("Portal", COLOR_ACTIVE_PORTAL),
                 ("Shortest Path", COLOR_PATH),
             ]
             lx = self.width - int(560 * self.scale)
             for name, col in legend_items:
+                if col == COLOR_APEX:
+                    draw_aa_circle(self.screen, COLOR_APEX_BORDER, (lx, int(32 * self.scale)), 6.0 * self.scale)
                 draw_aa_circle(self.screen, col, (lx, int(32 * self.scale)), 5.0 * self.scale)
                 txt = self.font_small.render(name, True, COLOR_TEXT_SECONDARY)
                 self.screen.blit(txt, (lx + int(10 * self.scale), int(24 * self.scale)))
                 lx += int(112 * self.scale)
+        elif self.state == STATE_FINISHED:
+            legend_items = [
+                ("Start (S)", COLOR_ENDPOINT_FINAL),
+                ("Target (T)", COLOR_ENDPOINT_FINAL),
+                ("Shortest Path", COLOR_PATH_FINAL),
+            ]
+            lx = self.width - int(360 * self.scale)
+            for name, col in legend_items:
+                draw_aa_circle(self.screen, col, (lx, int(32 * self.scale)), 5.0 * self.scale)
+                txt = self.font_small.render(name, True, COLOR_TEXT_SECONDARY)
+                self.screen.blit(txt, (lx + int(10 * self.scale), int(24 * self.scale)))
+                lx += int(115 * self.scale)
 
         # Bottom Panel Bar
         panel_y = self.height - self.footer_height
@@ -1021,8 +1113,10 @@ class FunnelInteractiveApp:
             self.screen.fill(COLOR_BG)
             self.draw_polygon_and_triangulation()
             self.draw_dual_tree()
+            self.draw_portals()
             self.draw_funnel_state()
             self.draw_start_and_target()
+            self.draw_apex()
             self.draw_hud()
 
             if self.state == STATE_PROMPT_COLUMNS:

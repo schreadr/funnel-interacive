@@ -1,12 +1,18 @@
 """
-Step-by-step Funnel Algorithm implementation for finding Euclidean shortest paths
-in simple polygons given a sequence of portals (sleeve of triangles).
+Step-by-step Simple Stupid Funnel Algorithm (SSFA) implementation following
+Mikko Mononen's Digesting Duck formulation for finding Euclidean shortest paths
+through a corridor of portals.
 """
 
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional
-from geometry import Point, cross2d, dist, EPSILON
+from geometry import Point, cross2d, dist, dist_sq, EPSILON
+
+
+def _peq(a: Point, b: Point) -> bool:
+    """Checks point equality within geometric tolerance."""
+    return dist_sq(a, b) <= EPSILON
 
 
 @dataclass
@@ -14,8 +20,8 @@ class FunnelState:
     step_number: int
     total_steps: int
     apex: Point
-    left_chain: List[Point] = field(default_factory=list)
-    right_chain: List[Point] = field(default_factory=list)
+    portal_left: Point
+    portal_right: Point
     portal_idx: int = 0
     portal: Optional[Tuple[Point, Point]] = None
     path_so_far: List[Point] = field(default_factory=list)
@@ -23,26 +29,75 @@ class FunnelState:
     is_complete: bool = False
     path_length: float = 0.0
 
-    # Fields for showing boundary crossing before apex moves
+    # Dotted edges shown when a portal endpoint moves without updating the funnel (widens)
+    dotted_left: Optional[Point] = None
+    dotted_right: Optional[Point] = None
+    dotted_left_path: List[Point] = field(default_factory=list)
+    dotted_right_path: List[Point] = field(default_factory=list)
+
+    # Crossing visualization (before apex advances to corner)
     is_crossing_step: bool = False
-    crossing_line: Optional[Tuple[Point, Point]] = None      # Candidate line from apex to new portal vertex
-    crossed_segment: Optional[Tuple[Point, Point]] = None    # Funnel boundary segment being crossed
-    crossing_point: Optional[Point] = None                   # Corner vertex that must become new apex
-    crossing_side: str = ""                                  # "left" or "right"
+    is_apex_move: bool = False
+    crossing_line: Optional[Tuple[Point, Point]] = None
+    crossed_segment: Optional[Tuple[Point, Point]] = None
+    crossing_point: Optional[Point] = None
+    crossing_side: str = ""  # "left" or "right"
+
+    @property
+    def left_chain(self) -> List[Point]:
+        if _peq(self.apex, self.portal_left):
+            return [self.apex]
+        return [self.apex, self.portal_left]
+
+    @property
+    def right_chain(self) -> List[Point]:
+        if _peq(self.apex, self.portal_right):
+            return [self.apex]
+        return [self.apex, self.portal_right]
 
 
 class FunnelAlgorithm:
     """
-    Executes the Funnel Algorithm step-by-step.
-    Precomputes all intermediate states for smooth interactive navigation
-    (forward and backward stepping).
+    Executes Mikko Mononen's Simple Stupid Funnel Algorithm (SSFA) step-by-step.
+    Maintains a single left edge (apex -> portal_left) and a single right edge
+    (apex -> portal_right), plus optional dotted lines along polygon edges when
+    a portal endpoint widens, or crossing rays when the funnel crosses.
     """
 
-    def __init__(self, portals: List[Tuple[Point, Point]]):
+    def __init__(self, portals: List[Tuple[Point, Point]], ccw_poly: Optional[List[Point]] = None):
         self.portals = portals
+        self.ccw_poly = ccw_poly
         self.states: List[FunnelState] = []
         self._current_index = 0
         self._compute_all_steps()
+
+    def _get_boundary_path(self, p_start: Point, p_end: Point, direction: int) -> List[Point]:
+        """
+        Traces polygon boundary edges from p_start to p_end.
+        In ccw_poly (oriented by cross2d), Right boundary advances by +1 (CCW)
+        and Left boundary advances by -1 (CW).
+        """
+        if _peq(p_start, p_end):
+            return [p_start]
+        if not self.ccw_poly or len(self.ccw_poly) < 3:
+            return [p_start, p_end]
+
+        n = len(self.ccw_poly)
+        idx_start = min(range(n), key=lambda k: dist_sq(p_start, self.ccw_poly[k]))
+        idx_end = min(range(n), key=lambda k: dist_sq(p_end, self.ccw_poly[k]))
+        if dist_sq(p_start, self.ccw_poly[idx_start]) > 1e-4 or dist_sq(p_end, self.ccw_poly[idx_end]) > 1e-4:
+            return [p_start, p_end]
+        if idx_start == idx_end:
+            return [p_start]
+
+        path = [self.ccw_poly[idx_start]]
+        curr = idx_start
+        for _ in range(n):
+            curr = (curr + direction) % n
+            path.append(self.ccw_poly[curr])
+            if curr == idx_end:
+                break
+        return path
 
     @property
     def current_state(self) -> FunnelState:
@@ -84,7 +139,7 @@ class FunnelAlgorithm:
         return total
 
     def _compute_all_steps(self):
-        """Precomputes each step's geometric state and informative explanation."""
+        """Precomputes all SSFA steps for interactive forward/backward navigation."""
         if len(self.portals) < 2:
             s = self.portals[0][0] if self.portals else (0.0, 0.0)
             self.states.append(
@@ -92,14 +147,14 @@ class FunnelAlgorithm:
                     step_number=0,
                     total_steps=1,
                     apex=s,
-                    left_chain=[s],
-                    right_chain=[s],
+                    portal_left=s,
+                    portal_right=s,
                     portal_idx=0,
                     portal=None,
                     path_so_far=[s],
                     description="Trivial path: Start and Target are identical.",
                     is_complete=True,
-                    path_length=0.0
+                    path_length=0.0,
                 )
             )
             return
@@ -107,7 +162,7 @@ class FunnelAlgorithm:
         s = self.portals[0][0]
         t = self.portals[-1][0]
 
-        # Case 1: Start and Target are in the same triangle (only 2 portals: (s,s) and (t,t))
+        # Case 1: Start and Target are in the same triangle (portals = [(s,s), (t,t)])
         if len(self.portals) == 2:
             path = [s, t]
             length = self._calculate_path_length(path)
@@ -116,14 +171,14 @@ class FunnelAlgorithm:
                     step_number=0,
                     total_steps=2,
                     apex=s,
-                    left_chain=[s],
-                    right_chain=[s],
-                    portal_idx=0,
-                    portal=(s, s),
+                    portal_left=t,
+                    portal_right=t,
+                    portal_idx=1,
+                    portal=(t, t),
                     path_so_far=[s],
-                    description="Initialized at Start point S. Both S and T are in the same triangle.",
+                    description="Apex at S with direct line of sight to Target T.",
                     is_complete=False,
-                    path_length=0.0
+                    path_length=0.0,
                 )
             )
             self.states.append(
@@ -131,366 +186,317 @@ class FunnelAlgorithm:
                     step_number=1,
                     total_steps=2,
                     apex=t,
-                    left_chain=[t],
-                    right_chain=[t],
+                    portal_left=t,
+                    portal_right=t,
                     portal_idx=1,
                     portal=(t, t),
                     path_so_far=path,
-                    description="Direct line of sight: Connected S to T! Shortest path complete.",
+                    description="Shortest path complete!",
                     is_complete=True,
-                    path_length=length
+                    path_length=length,
                 )
             )
             return
 
-        # General Case: More than 1 triangle
+        # General Case: At least one intermediate portal
+        num_portals = len(self.portals)
         apex = s
+        portal_left = self.portals[1][0]
+        portal_right = self.portals[1][1]
+        left_idx = 1
+        right_idx = 1
         path = [apex]
-        left_chain = [apex, self.portals[1][0]]
-        right_chain = [apex, self.portals[1][1]]
 
         raw_states: List[FunnelState] = []
 
-        # Step 0: Initialization
+        # Initial funnel frame: Highlight apex at S and the two initial funnel lines to Portal 1
         raw_states.append(
             FunnelState(
                 step_number=0,
                 total_steps=0,
                 apex=apex,
-                left_chain=[apex],
-                right_chain=[apex],
-                portal_idx=0,
-                portal=self.portals[0],
-                path_so_far=list(path),
-                description=f"Initialized funnel at Start point S ({apex[0]:.1f}, {apex[1]:.1f}).",
-                is_complete=False,
-                path_length=0.0
-            )
-        )
-
-        # Step 1: Open funnel to first portal
-        raw_states.append(
-            FunnelState(
-                step_number=1,
-                total_steps=0,
-                apex=apex,
-                left_chain=list(left_chain),
-                right_chain=list(right_chain),
+                portal_left=portal_left,
+                portal_right=portal_right,
                 portal_idx=1,
                 portal=self.portals[1],
                 path_so_far=list(path),
                 description=(
-                    f"Opened funnel from S to Portal 1: "
-                    f"Left=({self.portals[1][0][0]:.1f}, {self.portals[1][0][1]:.1f}), "
-                    f"Right=({self.portals[1][1][0]:.1f}, {self.portals[1][1][1]:.1f})."
+                    f"Apex at S ({apex[0]:.1f}, {apex[1]:.1f}) with Left (blue) and Right (red) "
+                    f"funnel lines to Portal 1."
                 ),
                 is_complete=False,
-                path_length=0.0
+                path_length=0.0,
             )
         )
 
-        # Process portals 2 to N-2 (intermediate portals)
-        num_portals = len(self.portals)
-        for i in range(2, num_portals - 1):
-            new_l, new_r = self.portals[i]
-            old_l, old_r = self.portals[i - 1]
+        def emit_reopen_after_apex_move(next_i: int, reason_corner: Point):
+            """Re-opens the funnel at next_i after apex moves to reason_corner."""
+            nonlocal portal_left, portal_right, left_idx, right_idx
+            nl, nr = self.portals[next_i]
+            portal_left = nl
+            portal_right = nr
+            left_idx = next_i
+            right_idx = next_i
+            raw_states.append(
+                FunnelState(
+                    step_number=len(raw_states),
+                    total_steps=0,
+                    apex=apex,
+                    portal_left=portal_left,
+                    portal_right=portal_right,
+                    portal_idx=next_i,
+                    portal=self.portals[next_i],
+                    path_so_far=list(path),
+                    description=(
+                        f"Apex moved to ({reason_corner[0]:.1f}, {reason_corner[1]:.1f}). "
+                        f"Funnel restarted from Portal {next_i}."
+                    ),
+                    is_complete=False,
+                    path_length=self._calculate_path_length(path),
+                    is_apex_move=True,
+                )
+            )
 
-            if new_l != old_l:
-                # Left portal updated
-                crossed = False
-                while len(right_chain) > 1 and cross2d(right_chain[0], right_chain[1], new_l) <= -EPSILON:
-                    corner = right_chain[1]
-                    # 1. Crossing step: Show sightline crossing the right boundary BEFORE apex moves
+        i = 2
+        while i < num_portals:
+            new_l, new_r = self.portals[i]
+            is_last = (i == num_portals - 1)
+
+            if is_last:
+                # Final portal (T, T): test against original portal_left and portal_right
+                if not _peq(apex, portal_left) and cross2d(apex, portal_left, t) > EPSILON:
+                    # Target crosses over Left funnel line -> apex moves to portal_left
+                    corner = portal_left
                     raw_states.append(
                         FunnelState(
                             step_number=len(raw_states),
                             total_steps=0,
                             apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
+                            portal_left=portal_left,
+                            portal_right=portal_right,
                             portal_idx=i,
                             portal=self.portals[i],
                             path_so_far=list(path),
                             description=(
-                                f"Line to left portal vertex ({new_l[0]:.1f}, {new_l[1]:.1f}) "
-                                f"crosses right boundary at ({corner[0]:.1f}, {corner[1]:.1f}). "
-                                f"Apex moves to this vertex next."
+                                f"Target T crosses Left funnel line at ({corner[0]:.1f}, {corner[1]:.1f}). "
+                                f"Apex moves next."
                             ),
                             is_complete=False,
                             path_length=self._calculate_path_length(path),
+                            dotted_right=t,
                             is_crossing_step=True,
-                            crossing_line=(apex, new_l),
+                            crossing_line=(apex, t),
                             crossed_segment=(apex, corner),
                             crossing_point=corner,
-                            crossing_side="left"
+                            crossing_side="right",
                         )
                     )
-
-                    # 2. Apex move step: Move apex to corner
-                    right_chain.pop(0)
                     apex = corner
-                    path.append(apex)
-                    crossed = True
-                    raw_states.append(
-                        FunnelState(
-                            step_number=len(raw_states),
-                            total_steps=0,
-                            apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
-                            portal_idx=i,
-                            portal=self.portals[i],
-                            path_so_far=list(path),
-                            description=(
-                                f"Apex moved to corner ({apex[0]:.1f}, {apex[1]:.1f})! "
-                                f"Shortest path extended. Funnel re-anchored. Press ENTER to continue."
-                            ),
-                            is_complete=False,
-                            path_length=self._calculate_path_length(path),
-                        )
-                    )
+                    if not _peq(path[-1], apex):
+                        path.append(apex)
+                    i = left_idx + 1
+                    emit_reopen_after_apex_move(i, corner)
+                    i += 1
+                    continue
 
-                if crossed:
-                    left_chain = [apex, new_l]
+                elif not _peq(apex, portal_right) and cross2d(apex, portal_right, t) < -EPSILON:
+                    # Target crosses over Right funnel line -> apex moves to portal_right
+                    corner = portal_right
                     raw_states.append(
                         FunnelState(
                             step_number=len(raw_states),
                             total_steps=0,
                             apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
+                            portal_left=portal_left,
+                            portal_right=portal_right,
                             portal_idx=i,
                             portal=self.portals[i],
                             path_so_far=list(path),
                             description=(
-                                f"Funnel re-opened at new Apex ({apex[0]:.1f}, {apex[1]:.1f}) "
-                                f"with Left portal vertex ({new_l[0]:.1f}, {new_l[1]:.1f})."
+                                f"Target T crosses Right funnel line at ({corner[0]:.1f}, {corner[1]:.1f}). "
+                                f"Apex moves next."
                             ),
                             is_complete=False,
                             path_length=self._calculate_path_length(path),
+                            dotted_left=t,
+                            is_crossing_step=True,
+                            crossing_line=(apex, t),
+                            crossed_segment=(apex, corner),
+                            crossing_point=corner,
+                            crossing_side="left",
                         )
                     )
+                    apex = corner
+                    if not _peq(path[-1], apex):
+                        path.append(apex)
+                    i = right_idx + 1
+                    emit_reopen_after_apex_move(i, corner)
+                    i += 1
+                    continue
+
                 else:
-                    # Narrow left chain
-                    popped_count = 0
-                    while len(left_chain) > 1 and cross2d(left_chain[-2], left_chain[-1], new_l) <= -EPSILON:
-                        left_chain.pop()
-                        popped_count += 1
-                    left_chain.append(new_l)
-                    desc = (
-                        f"Left portal updated to ({new_l[0]:.1f}, {new_l[1]:.1f}) (tightened {popped_count} vertices)."
-                        if popped_count > 0 else
-                        f"Left portal widened to ({new_l[0]:.1f}, {new_l[1]:.1f})."
-                    )
+                    # Target T lies inside the funnel: narrow both funnel lines directly to T
+                    portal_left = t
+                    portal_right = t
+                    left_idx = i
+                    right_idx = i
                     raw_states.append(
                         FunnelState(
                             step_number=len(raw_states),
                             total_steps=0,
                             apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
-                            portal_idx=i,
-                            portal=self.portals[i],
-                            path_so_far=list(path),
-                            description=f"Step (Portal {i}): {desc}",
-                            is_complete=False,
-                            path_length=self._calculate_path_length(path),
-                        )
-                    )
-
-            if new_r != old_r:
-                # Right portal updated
-                crossed = False
-                while len(left_chain) > 1 and cross2d(left_chain[0], left_chain[1], new_r) >= EPSILON:
-                    corner = left_chain[1]
-                    # 1. Crossing step: Show sightline crossing the left boundary BEFORE apex moves
-                    raw_states.append(
-                        FunnelState(
-                            step_number=len(raw_states),
-                            total_steps=0,
-                            apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
+                            portal_left=portal_left,
+                            portal_right=portal_right,
                             portal_idx=i,
                             portal=self.portals[i],
                             path_so_far=list(path),
                             description=(
-                                f"Line to right portal vertex ({new_r[0]:.1f}, {new_r[1]:.1f}) "
-                                f"crosses left boundary at ({corner[0]:.1f}, {corner[1]:.1f}). "
-                                f"Apex moves to this vertex next."
+                                f"Portal {i} (Target T): Funnel narrows directly onto Target T."
                             ),
                             is_complete=False,
                             path_length=self._calculate_path_length(path),
+                        )
+                    )
+                    i += 1
+                    continue
+
+            # --- Intermediate Portal i ---
+            dotted_l: Optional[Point] = None
+            dotted_r: Optional[Point] = None
+            dotted_l_path: List[Point] = []
+            dotted_r_path: List[Point] = []
+            actions: List[str] = []
+
+            # 1. Check Right endpoint (new_r)
+            if _peq(apex, portal_right):
+                if not _peq(apex, new_r):
+                    portal_right = new_r
+                    actions.append("Right opened")
+                right_idx = i
+            elif _peq(new_r, portal_right):
+                right_idx = i
+            elif cross2d(apex, portal_right, new_r) >= -EPSILON:
+                # Tightens right side — check if it crosses over left funnel edge
+                if not _peq(apex, portal_left) and cross2d(apex, portal_left, new_r) >= -EPSILON:
+                    corner = portal_left
+                    raw_states.append(
+                        FunnelState(
+                            step_number=len(raw_states),
+                            total_steps=0,
+                            apex=apex,
+                            portal_left=portal_left,
+                            portal_right=portal_right,
+                            portal_idx=i,
+                            portal=self.portals[i],
+                            path_so_far=list(path),
+                            description=(
+                                f"Portal {i}: Right edge crosses Left funnel line at "
+                                f"({corner[0]:.1f}, {corner[1]:.1f}). Apex moves next."
+                            ),
+                            is_complete=False,
+                            path_length=self._calculate_path_length(path),
+                            dotted_right=new_r,
                             is_crossing_step=True,
                             crossing_line=(apex, new_r),
                             crossed_segment=(apex, corner),
                             crossing_point=corner,
-                            crossing_side="right"
+                            crossing_side="right",
                         )
                     )
-
-                    # 2. Apex move step: Move apex to corner
-                    left_chain.pop(0)
                     apex = corner
-                    path.append(apex)
-                    crossed = True
-                    raw_states.append(
-                        FunnelState(
-                            step_number=len(raw_states),
-                            total_steps=0,
-                            apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
-                            portal_idx=i,
-                            portal=self.portals[i],
-                            path_so_far=list(path),
-                            description=(
-                                f"Apex moved to corner ({apex[0]:.1f}, {apex[1]:.1f}). "
-                                f"Funnel re-anchored."
-                            ),
-                            is_complete=False,
-                            path_length=self._calculate_path_length(path),
-                        )
-                    )
-
-                if crossed:
-                    right_chain = [apex, new_r]
-                    raw_states.append(
-                        FunnelState(
-                            step_number=len(raw_states),
-                            total_steps=0,
-                            apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
-                            portal_idx=i,
-                            portal=self.portals[i],
-                            path_so_far=list(path),
-                            description=(
-                                f"Funnel re-opened at Apex ({apex[0]:.1f}, {apex[1]:.1f}) "
-                                f"with Right portal vertex ({new_r[0]:.1f}, {new_r[1]:.1f})."
-                            ),
-                            is_complete=False,
-                            path_length=self._calculate_path_length(path),
-                        )
-                    )
+                    if not _peq(path[-1], apex):
+                        path.append(apex)
+                    i = left_idx + 1
+                    emit_reopen_after_apex_move(i, corner)
+                    i += 1
+                    continue
                 else:
-                    # Narrow right chain
-                    popped_count = 0
-                    while len(right_chain) > 1 and cross2d(right_chain[-2], right_chain[-1], new_r) >= EPSILON:
-                        right_chain.pop()
-                        popped_count += 1
-                    right_chain.append(new_r)
-                    desc = (
-                        f"Right portal updated to ({new_r[0]:.1f}, {new_r[1]:.1f}) (tightened {popped_count} vertices)."
-                        if popped_count > 0 else
-                        f"Right portal widened to ({new_r[0]:.1f}, {new_r[1]:.1f})."
-                    )
+                    portal_right = new_r
+                    right_idx = i
+                    actions.append("Right narrowed")
+            else:
+                # Would widen right side -> keep portal_right, mark polygon path from portal_right to new_r
+                dotted_r = new_r
+                dotted_r_path = self._get_boundary_path(portal_right, new_r, direction=1)
+                actions.append("Right widens (dotted red)")
+
+            # 2. Check Left endpoint (new_l)
+            if _peq(apex, portal_left):
+                if not _peq(apex, new_l):
+                    portal_left = new_l
+                    actions.append("Left opened")
+                left_idx = i
+            elif _peq(new_l, portal_left):
+                left_idx = i
+            elif cross2d(apex, portal_left, new_l) <= EPSILON:
+                # Tightens left side — check if it crosses over right funnel edge
+                if not _peq(apex, portal_right) and cross2d(apex, portal_right, new_l) <= EPSILON:
+                    corner = portal_right
                     raw_states.append(
                         FunnelState(
                             step_number=len(raw_states),
                             total_steps=0,
                             apex=apex,
-                            left_chain=list(left_chain),
-                            right_chain=list(right_chain),
+                            portal_left=portal_left,
+                            portal_right=portal_right,
                             portal_idx=i,
                             portal=self.portals[i],
                             path_so_far=list(path),
-                            description=f"Step (Portal {i}): {desc}",
+                            description=(
+                                f"Portal {i}: Left edge crosses Right funnel line at "
+                                f"({corner[0]:.1f}, {corner[1]:.1f}). Apex moves next."
+                            ),
                             is_complete=False,
                             path_length=self._calculate_path_length(path),
+                            dotted_left=new_l,
+                            is_crossing_step=True,
+                            crossing_line=(apex, new_l),
+                            crossed_segment=(apex, corner),
+                            crossing_point=corner,
+                            crossing_side="left",
                         )
                     )
+                    apex = corner
+                    if not _peq(path[-1], apex):
+                        path.append(apex)
+                    i = right_idx + 1
+                    emit_reopen_after_apex_move(i, corner)
+                    i += 1
+                    continue
+                else:
+                    portal_left = new_l
+                    left_idx = i
+                    actions.append("Left narrowed")
+            else:
+                # Would widen left side -> keep portal_left, mark polygon path from portal_left to new_l
+                dotted_l = new_l
+                dotted_l_path = self._get_boundary_path(portal_left, new_l, direction=-1)
+                actions.append("Left widens (dotted blue)")
 
-        # Final target step: portal is (t, t)
-        while len(left_chain) > 1 and cross2d(left_chain[0], left_chain[1], t) >= EPSILON:
-            corner = left_chain[1]
+            summary = ", ".join(actions) if actions else "No funnel update"
             raw_states.append(
                 FunnelState(
                     step_number=len(raw_states),
                     total_steps=0,
                     apex=apex,
-                    left_chain=list(left_chain),
-                    right_chain=list(right_chain),
-                    portal_idx=num_portals - 1,
-                    portal=self.portals[-1],
+                    portal_left=portal_left,
+                    portal_right=portal_right,
+                    portal_idx=i,
+                    portal=self.portals[i],
                     path_so_far=list(path),
-                    description=(
-                        f"Line to target crosses left boundary at ({corner[0]:.1f}, {corner[1]:.1f}). "
-                        f"Apex moves to this vertex next."
-                    ),
+                    description=f"Portal {i}: {summary}.",
                     is_complete=False,
                     path_length=self._calculate_path_length(path),
-                    is_crossing_step=True,
-                    crossing_line=(apex, t),
-                    crossed_segment=(apex, corner),
-                    crossing_point=corner,
-                    crossing_side="left"
+                    dotted_left=dotted_l,
+                    dotted_right=dotted_r,
+                    dotted_left_path=dotted_l_path,
+                    dotted_right_path=dotted_r_path,
                 )
             )
-            left_chain.pop(0)
-            apex = corner
-            path.append(apex)
-            raw_states.append(
-                FunnelState(
-                    step_number=len(raw_states),
-                    total_steps=0,
-                    apex=apex,
-                    left_chain=list(left_chain),
-                    right_chain=list(right_chain),
-                    portal_idx=num_portals - 1,
-                    portal=self.portals[-1],
-                    path_so_far=list(path),
-                    description=f"Apex moved to corner ({apex[0]:.1f}, {apex[1]:.1f}) towards Target T.",
-                    is_complete=False,
-                    path_length=self._calculate_path_length(path),
-                )
-            )
+            i += 1
 
-        while len(right_chain) > 1 and cross2d(right_chain[0], right_chain[1], t) <= -EPSILON:
-            corner = right_chain[1]
-            raw_states.append(
-                FunnelState(
-                    step_number=len(raw_states),
-                    total_steps=0,
-                    apex=apex,
-                    left_chain=list(left_chain),
-                    right_chain=list(right_chain),
-                    portal_idx=num_portals - 1,
-                    portal=self.portals[-1],
-                    path_so_far=list(path),
-                    description=(
-                        f"Line to target crosses right boundary at ({corner[0]:.1f}, {corner[1]:.1f}). "
-                        f"Apex moves to this vertex next."
-                    ),
-                    is_complete=False,
-                    path_length=self._calculate_path_length(path),
-                    is_crossing_step=True,
-                    crossing_line=(apex, t),
-                    crossed_segment=(apex, corner),
-                    crossing_point=corner,
-                    crossing_side="right"
-                )
-            )
-            right_chain.pop(0)
-            apex = corner
-            path.append(apex)
-            raw_states.append(
-                FunnelState(
-                    step_number=len(raw_states),
-                    total_steps=0,
-                    apex=apex,
-                    left_chain=list(left_chain),
-                    right_chain=list(right_chain),
-                    portal_idx=num_portals - 1,
-                    portal=self.portals[-1],
-                    path_so_far=list(path),
-                    description=f"Apex moved to corner ({apex[0]:.1f}, {apex[1]:.1f}) towards Target T.",
-                    is_complete=False,
-                    path_length=self._calculate_path_length(path),
-                )
-            )
-
-        if path[-1] != t:
+        # Finalize shortest path to Target T
+        if not _peq(path[-1], t):
             path.append(t)
 
         final_length = self._calculate_path_length(path)
@@ -499,14 +505,14 @@ class FunnelAlgorithm:
                 step_number=len(raw_states),
                 total_steps=0,
                 apex=t,
-                left_chain=[t],
-                right_chain=[t],
+                portal_left=t,
+                portal_right=t,
                 portal_idx=num_portals - 1,
                 portal=self.portals[-1],
                 path_so_far=list(path),
-                description="Final Step: Direct connection from final Apex to Target T! Shortest path complete.",
+                description="Shortest path complete!",
                 is_complete=True,
-                path_length=final_length
+                path_length=final_length,
             )
         )
 
