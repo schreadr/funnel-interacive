@@ -134,27 +134,27 @@ def generate_grid_plot(
 
     # Unified Color Legend with logically paired elements in 7 columns (2 rows):
     # Col 1: Start (S) & Target (T) [Endpoints]
-    # Col 2: Left Funnel & Right Funnel [Funnel Boundaries]
-    # Col 3: Dotted (Left) & Dotted (Right) [Widening / Crossing]
-    # Col 4: Path (Running) & Final Path [Shortest Path]
-    # Col 5: Apex & Dual Tree [Apex Marker & Dual Graph]
+    # Col 2: Left Funnel & Right Funnel [Funnel & Gate Sides]
+    # Col 3: Crossing (Left) & Crossing (Right) [Crossing Rays]
+    # Col 4: Apex & Shortest Path [Apex Marker & Shortest Path]
+    # Col 5: Dual Path & Dual Branch [Dual Tree]
     # Col 6: Polygon Edge & Chords [Polygon Geometry & Triangulation]
     # Col 7: Corridor & Portal [Walkable Corridor & Highlighted Portals]
     legend_elements = [
         Line2D([0], [0], marker='o', color='none', markerfacecolor='#6b7280', markeredgecolor='#6b7280', markersize=7.5, label='Start (S)'),
         Line2D([0], [0], marker='o', color='none', markerfacecolor='#6b7280', markeredgecolor='#6b7280', markersize=7.5, label='Target (T)'),
 
-        Line2D([0], [0], color='#2563eb', lw=3.2, label='Left Funnel'),
-        Line2D([0], [0], color='#dc2626', lw=3.2, label='Right Funnel'),
+        Line2D([0], [0], color='#2563eb', lw=3.2, label='Left Funnel / Gate'),
+        Line2D([0], [0], color='#dc2626', lw=3.2, label='Right Funnel / Gate'),
 
         Line2D([0], [0], color='#2563eb', lw=2.2, linestyle=':', label='Crossing (Left)'),
         Line2D([0], [0], color='#dc2626', lw=2.2, linestyle=':', label='Crossing (Right)'),
 
-        Line2D([0], [0], color='#111827', lw=2.6, label='Path (Running)'),
-        Line2D([0], [0], color='#dc2626', lw=2.6, label='Final Path'),
-
         Line2D([0], [0], marker='o', color='none', markerfacecolor='#facc15', markeredgecolor='#1e293b', markeredgewidth=1.2, markersize=7.5, label='Apex'),
-        Line2D([0], [0], color='#15803d', lw=2.2, label='Dual Tree'),
+        Line2D([0], [0], color='#111827', lw=2.6, label='Shortest Path'),
+
+        Line2D([0], [0], color='#15803d', lw=2.4, label='Dual Path'),
+        Line2D([0], [0], color='#4ade80', lw=1.8, linestyle=':', label='Dual Branch'),
 
         Line2D([0], [0], color='#475569', lw=2.2, label='Polygon Edge'),
         Line2D([0], [0], color='#111827', lw=1.6, linestyle=':', label='Chords'),

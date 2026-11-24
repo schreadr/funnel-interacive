@@ -139,13 +139,13 @@ class MatplotlibFunnelApp:
                 dp_ys = [p[1] for p in self.dual_path]
                 self.ax.plot(dp_xs, dp_ys, color='#15803d', linewidth=2.6, marker='s', markersize=6, label="Dual Corridor")
 
-        # 6. Draw Funnel state (STEPPING) or final Shortest Path only in Red (DONE)
+        # 6. Draw Funnel state (STEPPING) or final Shortest Path only in Black (DONE)
         if self.funnel_solver and self.state == "DONE":
             st = self.funnel_solver.current_state
             if len(st.path_so_far) >= 2:
                 p_xs = [p[0] for p in st.path_so_far]
                 p_ys = [p[1] for p in st.path_so_far]
-                self.ax.plot(p_xs, p_ys, color='#dc2626', linewidth=3.0, marker='o', markersize=5, label="Shortest Path")
+                self.ax.plot(p_xs, p_ys, color='#111827', linewidth=3.0, marker='o', markersize=5, label="Shortest Path")
 
         elif self.funnel_solver and self.state == "STEPPING":
             st = self.funnel_solver.current_state
@@ -162,16 +162,25 @@ class MatplotlibFunnelApp:
                     self.ax.plot(st.dotted_right[0], st.dotted_right[1], marker='o', markersize=6, color='#dc2626', zorder=7)
 
             # Single solid Blue left funnel line & single solid Red right funnel line
-            if dist_sq(st.apex, st.portal_left) > EPSILON:
+            # On crossing steps, remove the originally drawn funnel edge on the crossing side
+            draw_left = not (st.is_crossing_step and st.crossing_side == "left")
+            draw_right = not (st.is_crossing_step and st.crossing_side == "right")
+            if draw_left and dist_sq(st.apex, st.portal_left) > EPSILON:
                 self.ax.plot(
                     [st.apex[0], st.portal_left[0]], [st.apex[1], st.portal_left[1]],
                     color='#2563eb', linewidth=3.2, marker='o', markersize=5, label="Left Funnel"
                 )
-            if dist_sq(st.apex, st.portal_right) > EPSILON:
+            if draw_right and dist_sq(st.apex, st.portal_right) > EPSILON:
                 self.ax.plot(
                     [st.apex[0], st.portal_right[0]], [st.apex[1], st.portal_right[1]],
                     color='#dc2626', linewidth=3.2, marker='o', markersize=5, label="Right Funnel"
                 )
+
+            # Always indicate current gate endpoints (Left=Blue, Right=Red) for intermediate gates
+            if st.portal and 1 <= st.portal_idx < len(self.portals) - 1:
+                gate_l, gate_r = st.portal
+                self.ax.plot(gate_l[0], gate_l[1], marker='o', markersize=6, color='#2563eb', zorder=7)
+                self.ax.plot(gate_r[0], gate_r[1], marker='o', markersize=6, color='#dc2626', zorder=7)
 
             # Confirmed Shortest path so far (black while running)
             if len(st.path_so_far) >= 2:
@@ -179,13 +188,8 @@ class MatplotlibFunnelApp:
                 p_ys = [p[1] for p in st.path_so_far]
                 self.ax.plot(p_xs, p_ys, color='#111827', linewidth=2.6, marker='o', markersize=4, label="Shortest Path")
 
-            # Crossing corner marker (yellow)
-            if st.is_crossing_step and st.crossing_point:
-                cp = st.crossing_point
-                self.ax.plot(cp[0], cp[1], marker='o', markersize=9, markerfacecolor='#facc15', markeredgecolor='#111827', zorder=9)
-
-        # 7. Draw S and T points (grey during algorithm, red in final frame)
-        pt_col = '#dc2626' if self.state == "DONE" else '#6b7280'
+        # 7. Draw S and T points (always grey)
+        pt_col = '#6b7280'
         if self.start_point:
             self.ax.plot(self.start_point[0], self.start_point[1], 'o', color=pt_col, markersize=10, label="Start (S)", zorder=8)
             self.ax.text(self.start_point[0] + 0.5, self.start_point[1] + 0.5, "S", color=pt_col, fontweight='bold', zorder=8)

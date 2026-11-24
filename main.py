@@ -53,16 +53,15 @@ COLOR_DUAL_NODE = (34, 197, 94)         # Medium green centroid nodes
 COLOR_DUAL_EDGE = (74, 222, 128)        # Soft green dotted dual tree edges
 COLOR_DUAL_PATH = (21, 128, 61)         # Rich dark green solid corridor path in dual tree
 
-# Funnel Colors (Blue Left, Red Right, Yellow Apex, Black running path -> Red final path)
-COLOR_START = (107, 114, 128)           # Grey for S during algorithm
-COLOR_TARGET = (107, 114, 128)          # Grey for T during algorithm
-COLOR_ENDPOINT_FINAL = (220, 38, 38)    # Red for S and T in the final frame
+# Funnel Colors (Blue Left, Red Right, Yellow Apex, Grey S/T, Black shortest path)
+COLOR_START = (107, 114, 128)           # Grey for S
+COLOR_TARGET = (107, 114, 128)          # Grey for T
 COLOR_APEX = (250, 204, 21)             # Vivid yellow for apex
 COLOR_APEX_BORDER = (30, 41, 59)        # Dark outline around yellow apex for crisp contrast
 COLOR_LEFT_FUNNEL = (37, 99, 235)       # Bold royal blue for left funnel edge
 COLOR_RIGHT_FUNNEL = (220, 38, 38)      # Bold crimson red for right funnel edge
 COLOR_PATH = (17, 24, 39)               # Black shortest path while running
-COLOR_PATH_FINAL = (220, 38, 38)        # Red shortest path in the final frame
+COLOR_PATH_FINAL = (17, 24, 39)         # Keep final shortest path black
 COLOR_CROSSING_POINT = (250, 204, 21)   # Yellow highlight marker at crossed corner
 
 # Application States
@@ -829,7 +828,7 @@ class FunnelInteractiveApp:
 
         curr: FunnelState = self.funnel_solver.current_state
 
-        # Last frame: ONLY show the polygon with the shortest path in RED
+        # Last frame: ONLY show the polygon with the shortest path in BLACK
         if self.state == STATE_FINISHED:
             if len(curr.path_so_far) >= 2:
                 draw_aa_polyline(self.screen, COLOR_PATH_FINAL, curr.path_so_far, width=3.4 * self.scale)
@@ -858,41 +857,43 @@ class FunnelInteractiveApp:
                 draw_aa_circle(self.screen, COLOR_RIGHT_FUNNEL, curr.dotted_right, 5.5 * self.scale)
 
         # 2. Single Blue Left Funnel Line & Single Red Right Funnel Line
+        #    On crossing steps, remove the originally drawn funnel edge on the crossing side.
         line_w = 3.8 * self.scale
-        if dist_sq(curr.apex, curr.portal_left) > EPSILON:
+        draw_left = not (curr.is_crossing_step and curr.crossing_side == "left")
+        draw_right = not (curr.is_crossing_step and curr.crossing_side == "right")
+
+        if draw_left and dist_sq(curr.apex, curr.portal_left) > EPSILON:
             draw_aa_line(self.screen, COLOR_LEFT_FUNNEL, curr.apex, curr.portal_left, width=line_w)
             draw_aa_circle(self.screen, COLOR_LEFT_FUNNEL, curr.portal_left, 5.0 * self.scale)
 
-        if dist_sq(curr.apex, curr.portal_right) > EPSILON:
+        if draw_right and dist_sq(curr.apex, curr.portal_right) > EPSILON:
             draw_aa_line(self.screen, COLOR_RIGHT_FUNNEL, curr.apex, curr.portal_right, width=line_w)
             draw_aa_circle(self.screen, COLOR_RIGHT_FUNNEL, curr.portal_right, 5.0 * self.scale)
 
-        # 3. Confirmed Shortest Path so far while running (BLACK)
+        # 3. Always indicate current gate endpoints (Left=Blue, Right=Red) for intermediate gates
+        if curr.portal and 1 <= curr.portal_idx < len(self.portals) - 1:
+            gate_l, gate_r = curr.portal
+            draw_aa_circle(self.screen, COLOR_LEFT_FUNNEL, gate_l, 5.5 * self.scale)
+            draw_aa_circle(self.screen, COLOR_RIGHT_FUNNEL, gate_r, 5.5 * self.scale)
+
+        # 4. Confirmed Shortest Path so far while running (BLACK)
         if len(curr.path_so_far) >= 2:
             draw_aa_polyline(self.screen, COLOR_PATH, curr.path_so_far, width=3.0 * self.scale)
             for p in curr.path_so_far:
                 draw_aa_circle(self.screen, COLOR_PATH, p, 3.8 * self.scale)
 
-        # 4. Crossing corner highlight (yellow with dark outline, becomes Apex next)
-        if curr.is_crossing_step and curr.crossing_point:
-            draw_aa_circle(self.screen, COLOR_APEX_BORDER, curr.crossing_point, 7.5 * self.scale)
-            draw_aa_circle(self.screen, COLOR_CROSSING_POINT, curr.crossing_point, 5.5 * self.scale)
-
     def draw_start_and_target(self):
         marker_r = 9.0 * self.scale
-        is_final = (self.state == STATE_FINISHED)
-        s_col = COLOR_ENDPOINT_FINAL if is_final else COLOR_START
-        t_col = COLOR_ENDPOINT_FINAL if is_final else COLOR_TARGET
 
         if self.start_point:
             sp = (int(self.start_point[0]), int(self.start_point[1]))
-            draw_aa_circle(self.screen, s_col, self.start_point, marker_r)
+            draw_aa_circle(self.screen, COLOR_START, self.start_point, marker_r)
             lbl = self.font_bold.render("S", True, (255, 255, 255))
             self.screen.blit(lbl, (sp[0] - lbl.get_width() // 2, sp[1] - lbl.get_height() // 2))
 
         if self.target_point:
             tp = (int(self.target_point[0]), int(self.target_point[1]))
-            draw_aa_circle(self.screen, t_col, self.target_point, marker_r)
+            draw_aa_circle(self.screen, COLOR_TARGET, self.target_point, marker_r)
             lbl = self.font_bold.render("T", True, (255, 255, 255))
             self.screen.blit(lbl, (tp[0] - lbl.get_width() // 2, tp[1] - lbl.get_height() // 2))
 
@@ -976,8 +977,8 @@ class FunnelInteractiveApp:
                 lx += int(112 * self.scale)
         elif self.state == STATE_FINISHED:
             legend_items = [
-                ("Start (S)", COLOR_ENDPOINT_FINAL),
-                ("Target (T)", COLOR_ENDPOINT_FINAL),
+                ("Start (S)", COLOR_START),
+                ("Target (T)", COLOR_TARGET),
                 ("Shortest Path", COLOR_PATH_FINAL),
             ]
             lx = self.width - int(360 * self.scale)
